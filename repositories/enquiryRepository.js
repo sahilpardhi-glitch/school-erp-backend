@@ -174,7 +174,7 @@ const getEnquiryList = async (fromDate, toDate, registered) => {
                     )
                 ) AS "stdName",
                 TO_CHAR(enq.dt_dob, 'DD/MM/YYYY') AS "dob",
-                cls.v_classname AS "clsName",
+                COALESCE(cls.v_classname, '') AS "clsName",
                 enq.v_fathername AS "fName",
                 enq.v_mothername AS "mName",
                 enq.n_father_contactno AS "fMobNo",
@@ -191,7 +191,7 @@ const getEnquiryList = async (fromDate, toDate, registered) => {
                 enq.v_visited AS "visit",
                 enq.v_remarks AS "remarks"
             FROM tbl_enquiry_m enq
-            INNER JOIN tbl_class_m cls
+            LEFT JOIN tbl_class_m cls
                 ON enq.fk_admn_classid = cls.pk_class_m
             WHERE enq.dt_incdate::date BETWEEN $1 AND $2
         ) tbl
@@ -218,7 +218,7 @@ const getEnquiryById = async (enqId) => {
             TO_CHAR(enq.dt_dob, 'DD/MM/YYYY') AS "dob",
             TO_CHAR(enq.dt_incdate, 'DD/MM/YYYY') AS "enqDate",
             CASE WHEN enq.b_transport THEN 'Yes' ELSE 'No' END AS "transport",
-            cls.v_classname AS "className",
+            COALESCE(cls.v_classname, '') AS "className",
             enq.v_gender AS "gender",
             enq.v_fathername AS "fName",
             enq.v_mothername AS "mName",
@@ -229,7 +229,7 @@ const getEnquiryById = async (enqId) => {
             enq.v_address AS "address",
             enq.v_remarks AS "remarks"
         FROM tbl_enquiry_m enq
-        INNER JOIN tbl_class_m cls
+        LEFT JOIN tbl_class_m cls
             ON enq.fk_admn_classid = cls.pk_class_m
         WHERE enq.pk_tbl_enquiry = $1
     `;

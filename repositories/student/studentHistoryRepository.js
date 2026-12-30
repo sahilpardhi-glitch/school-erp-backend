@@ -144,12 +144,19 @@ const getStudentFullHistory = async (studentId) => {
             WHEN e.b_currentclass = true THEN 'Current'
             ELSE 'Promoted'
         END AS "status",
-        -- Placeholder columns until Fee & Attendance tables are joined
-        0 AS "totalFees",
-        0 AS "feesPaid",
-        0 AS "feesDue",
-        0 AS "presentDays",
-        0 AS "totalWorkingDays",
+        COALESCE(fee_term.total_term, 0)::float8
+            + COALESCE(fee_trans.total_trans, 0)::float8
+            + COALESCE(fee_add.total_add, 0)::float8 AS "totalFees",
+        COALESCE(fee_term_paid.paid_term, 0)::float8
+            + COALESCE(fee_trans_paid.paid_trans, 0)::float8
+            + COALESCE(fee_add.paid_add, 0)::float8 AS "feesPaid",
+        GREATEST(
+            (COALESCE(fee_term.total_term, 0) + COALESCE(fee_trans.total_trans, 0) + COALESCE(fee_add.total_add, 0))
+            - (COALESCE(fee_term_paid.paid_term, 0) + COALESCE(fee_trans_paid.paid_trans, 0) + COALESCE(fee_add.paid_add, 0)),
+            0
+        )::float8 AS "feesDue",
+        COALESCE(NULLIF(att_prim.present_days, 0), att_pre.present_days, 0)::float8 AS "presentDays",
+        COALESCE(NULLIF(att_prim.working_days, 0), att_pre.working_days, 0)::float8 AS "totalWorkingDays",
         (
             EXISTS (
                 SELECT 1 FROM public."Tbl_StdTermMarksVtoVIII" m
@@ -181,9 +188,118 @@ const getStudentFullHistory = async (studentId) => {
             )
         ) AS "hasTerm2"
     FROM public.tbl_student_c e
+    LEFT JOIN public.tbl_student_m sm ON e.fk_student_m = sm.pk_student_m
     LEFT JOIN public.tbl_session_m ses ON e.fk_sessionid = ses.pk_session_m
     LEFT JOIN public.tbl_class_m c ON e.fk_classid = c.pk_class_m
     LEFT JOIN public.tbl_section_m sec ON e.fk_sectionid = sec.pk_section_m
+    LEFT JOIN LATERAL (
+        SELECT
+            COALESCE(SUM(
+                CASE
+                    WHEN sm.c_rte = false THEN COALESCE(ft.d_rteamount, 0)
+                    WHEN COALESCE(sm.d_discount, 0) > 0 THEN COALESCE(ft.d_payamount, 0) * (1 - COALESCE(sm.d_discount, 0) / 100.0)
+                    ELSE COALESCE(ft.d_payamount, 0)
+                END
+            ), 0) AS total_term
+        FROM public.tbl_feeallocation_m fa
+        INNER JOIN public.tbl_feesubcategory_m fsc ON fa.fk_feesubcategoryid = fsc.pk_feesubcategoryid
+        INNER JOIN public.tbl_feetype_c ft ON fsc.pk_feesubcategoryid = ft.fk_feesubcategory
+        WHERE fa.bi_academicyear = e.fk_sessionid
+          AND fa."fk_classId" = e.fk_classid
+    ) fee_term ON true
+    LEFT JOIN LATERAL (
+        SELECT COALESCE(SUM(tfc.d_paidamt), 0) AS paid_term
+        FROM public.tbl_termfeescollection tfc
+        WHERE tfc.fk_studentid = e.fk_student_m
+          AND tfc.fk_academicid = e.fk_sessionid
+          AND tfc.fk_classid = e.fk_classid
+    ) fee_term_paid ON true
+    LEFT JOIN LATERAL (
+        SELECT COALESCE(SUM(tfa.d_transamount), 0) AS total_trans
+        FROM public.tbl_transfeesallocation tfa
+        WHERE tfa.fk_studentid = e.fk_student_m
+          AND tfa.fk_sessionid = e.fk_sessionid
+    ) fee_trans ON true
+    LEFT JOIN LATERAL (
+        SELECT COALESCE(SUM(tcoll.d_paidamount), 0) AS paid_trans
+        FROM public.tbl_transfeescollection tcoll
+        WHERE tcoll.fk_studentid = e.fk_student_m
+          AND tcoll.fk_sessionid = e.fk_sessionid
+    ) fee_trans_paid ON true
+    LEFT JOIN LATERAL (
+        SELECT
+            COALESCE(SUM(GREATEST(COALESCE(aaf.d_fees, 0), paid_head.paid_amt)), 0) AS total_add,
+            COALESCE(SUM(paid_head.paid_amt), 0) AS paid_add
+        FROM (
+            SELECT
+                afp.fk_additionalfeesid,
+                SUM(COALESCE(afp.d_paidfees, 0)) AS paid_amt
+            FROM public.tbl_addfeespaid afp
+            WHERE afp.fk_studentid = e.fk_student_m
+              AND afp.fk_sessionid = e.fk_sessionid
+              AND afp.fk_classid = e.fk_classid
+            GROUP BY afp.fk_additionalfeesid
+        ) paid_head
+        LEFT JOIN public.tbl_addaditionalfees aaf
+            ON aaf.fk_session_m = e.fk_sessionid
+           AND aaf.fk_class_m = e.fk_classid
+           AND aaf.fk_feeshead_m = paid_head.fk_additionalfeesid
+    ) fee_add ON true
+    LEFT JOIN LATERAL (
+        SELECT
+            COALESCE(SUM(
+                CASE WHEN stmd."Fk_SubjectID" = 1 THEN
+                    (CASE WHEN TRIM(COALESCE(stmd."V_Term1", '')) ~ '^[0-9]+(\.[0-9]+)?$' THEN TRIM(stmd."V_Term1")::numeric ELSE 0 END)
+                    + (CASE WHEN TRIM(COALESCE(stmd."V_Term2", '')) ~ '^[0-9]+(\.[0-9]+)?$' THEN TRIM(stmd."V_Term2")::numeric ELSE 0 END)
+                ELSE 0 END
+            ), 0) AS working_days,
+            COALESCE(SUM(
+                CASE WHEN stmd."Fk_SubjectID" = 2 THEN
+                    (CASE WHEN TRIM(COALESCE(stmd."V_Term1", '')) ~ '^[0-9]+(\.[0-9]+)?$' THEN TRIM(stmd."V_Term1")::numeric ELSE 0 END)
+                    + (CASE WHEN TRIM(COALESCE(stmd."V_Term2", '')) ~ '^[0-9]+(\.[0-9]+)?$' THEN TRIM(stmd."V_Term2")::numeric ELSE 0 END)
+                ELSE 0 END
+            ), 0) AS present_days
+        FROM public."Tbl_StdTermMarksDetails" stmd
+        WHERE stmd."Fk_StudentID" = e.fk_student_m
+          AND stmd."Fk_SessionID" = e.fk_sessionid
+          AND stmd."Fk_ClassID" = e.fk_classid
+          AND stmd."Fk_SubjectID" IN (1, 2)
+    ) att_prim ON true
+    LEFT JOIN LATERAL (
+        SELECT
+            COALESCE(SUM(
+                CASE WHEN pm."Fk_SubChild" = 33 THEN
+                    CASE
+                        WHEN TRIM(COALESCE(pm."V_FinalAgg", '')) ~ '^[0-9]+(\.[0-9]+)?$'
+                             AND TRIM(pm."V_FinalAgg")::numeric > 0
+                            THEN TRIM(pm."V_FinalAgg")::numeric
+                        ELSE
+                            (CASE WHEN TRIM(COALESCE(pm."V_Term1", '')) ~ '^[0-9]+(\.[0-9]+)?$' THEN TRIM(pm."V_Term1")::numeric ELSE 0 END)
+                            + (CASE WHEN TRIM(COALESCE(pm."V_Term2", '')) ~ '^[0-9]+(\.[0-9]+)?$' THEN TRIM(pm."V_Term2")::numeric ELSE 0 END)
+                            + (CASE WHEN TRIM(COALESCE(pm."V_Term3", '')) ~ '^[0-9]+(\.[0-9]+)?$' THEN TRIM(pm."V_Term3")::numeric ELSE 0 END)
+                    END
+                ELSE 0 END
+            ), 0) AS working_days,
+            COALESCE(SUM(
+                CASE WHEN pm."Fk_SubChild" = 34 THEN
+                    CASE
+                        WHEN TRIM(COALESCE(pm."V_FinalAgg", '')) ~ '^[0-9]+(\.[0-9]+)?$'
+                             AND TRIM(pm."V_FinalAgg")::numeric > 0
+                            THEN TRIM(pm."V_FinalAgg")::numeric
+                        ELSE
+                            (CASE WHEN TRIM(COALESCE(pm."V_Term1", '')) ~ '^[0-9]+(\.[0-9]+)?$' THEN TRIM(pm."V_Term1")::numeric ELSE 0 END)
+                            + (CASE WHEN TRIM(COALESCE(pm."V_Term2", '')) ~ '^[0-9]+(\.[0-9]+)?$' THEN TRIM(pm."V_Term2")::numeric ELSE 0 END)
+                            + (CASE WHEN TRIM(COALESCE(pm."V_Term3", '')) ~ '^[0-9]+(\.[0-9]+)?$' THEN TRIM(pm."V_Term3")::numeric ELSE 0 END)
+                    END
+                ELSE 0 END
+            ), 0) AS present_days
+        FROM public."Tbl_StudentMarks" pm
+        WHERE pm."Fk_StudentID" = e.fk_student_m
+          AND pm."Fk_SessionID" = e.fk_sessionid
+          AND pm."Fk_ClassID" = e.fk_classid
+          AND pm."Fk_SubjectHead" = 9
+          AND pm."Fk_SubChild" IN (33, 34)
+    ) att_pre ON true
     WHERE e.fk_student_m = $1
       AND COALESCE(e.b_isdelete, false) = false
     ORDER BY
