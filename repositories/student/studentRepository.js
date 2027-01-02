@@ -56,7 +56,7 @@ const getStudentList = async (classId) => {
         LEFT OUTER JOIN tbl_category_m catm ON catm.pk_category_m = cas.fk_category_m
         WHERE c.b_currentclass = TRUE 
           AND m.c_status = 'TRUE' 
-          AND m.b_tc = True
+          AND m.b_tc = false
     `;
 
     const values = [];
